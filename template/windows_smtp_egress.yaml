@@ -1,0 +1,184 @@
+zabbix_export:
+  version: '8.0'
+  template_groups:
+  - uuid: 0bd2618bf9b94779b5ce819e29695e6c
+    name: Templates/Applications
+  templates:
+  - uuid: 474002fe8e7048b6b5da08d65fd2c3a7
+    template: Windows SMTP egress by Zabbix agent active
+    name: Windows SMTP egress by Zabbix agent active
+    description: |
+      Может ли почтовый сервер на Windows отправлять почту наружу. Агент с самой машины раз в 5 минут открывает соединение на порт 25 к нескольким публичным MX, ждёт приветствие 220 и закрывает соединение, письмо не отправляется. Проверка идёт тем же путём, что и почта: NAT, порт 25 у провайдера и на шлюзе, DNS машины.
+      Цели задаёт макрос {$SMTP.EGRESS.TARGETS}: имена или адреса через запятую, по умолчанию MX трёх независимых провайдеров. Список меняется макросом на шаблоне или хосте, сам шаблон править не нужно; целей не меньше трёх и у разных провайдеров, иначе сбой одного провайдера читается как сбой выхода.
+      Триггеры: нет выхода на :25 (Average, ни одна цель не ответила за {$SMTP.EGRESS.PERIOD}); проверка не собирается (Warning); нет целей проверки (Warning). Все зависят от Windows: Zabbix agent is not available.
+      Чего не видит: блокировку порта 25 только у процесса почтового сервера (фаервол, антивирус), собственный резолвер почтового сервера, отказ получателя принять письмо (блоклист, репутация).
+
+      Требования: Zabbix 8.0; Zabbix agent или agent 2 в активном режиме; на хосте привязан Windows by Zabbix agent active (от его триггера зависят триггеры шаблона, без него привязка не пройдёт).
+      Проверка на хосте: zabbix_agent2 -t "net.tcp.service[smtp,gmail-smtp-in.l.google.com,25]"
+
+      Author:  Konstantin Tyutyunnik / Константин Тютюнник
+      Site:    https://itforprof.com
+      Repo:    https://github.com/IT-for-Prof/zabbix-smtp-egress
+      License: MIT (c) 2026 Konstantin Tyutyunnik
+    vendor:
+      name: itforprof.com
+      version: 1.0.3
+    groups:
+    - name: Templates/Applications
+    items:
+    - uuid: 026aade401104ca48511f88f491e15e3
+      name: 'SMTP egress: целей ответило'
+      type: CALCULATED
+      key: smtp.egress.answered
+      delay: 5m
+      history: 30d
+      params: count(last_foreach(//net.tcp.service[smtp,*,25]?[tag="component:smtp-egress"],{$SMTP.EGRESS.PERIOD}),"eq",1)
+      description: Сколько целей ответили приветствием 220 за {$SMTP.EGRESS.PERIOD}. Ноль при живых проверках — с машины нет выхода на порт 25.
+      tags:
+      - tag: component
+        value: smtp-egress
+    - uuid: 0c71df58ff4943bc9d424de2b674c875
+      name: 'SMTP egress: целей с данными'
+      type: CALCULATED
+      key: smtp.egress.reporting
+      delay: 5m
+      history: 30d
+      params: count(last_foreach(//net.tcp.service[smtp,*,25]?[tag="component:smtp-egress"],{$SMTP.EGRESS.PERIOD}))
+      description: Сколько целей прислали результат за {$SMTP.EGRESS.PERIOD}, ответили они или нет. Неподдерживаемые проверки не считаются.
+      tags:
+      - tag: component
+        value: smtp-egress
+    - uuid: b8d521d3fe944f1aa19da4e87d65a8f2
+      name: 'SMTP egress: целей всего'
+      type: CALCULATED
+      key: smtp.egress.total
+      delay: 5m
+      history: 30d
+      params: count(exists_foreach(//net.tcp.service[smtp,*,25]?[tag="component:smtp-egress"]))
+      description: Сколько проверок включено на хосте, в том числе неподдерживаемые и ещё без данных.
+      tags:
+      - tag: component
+        value: smtp-egress
+      triggers:
+      - uuid: faef97eea3174dd08503326bac3e2a91
+        expression: last(/Windows SMTP egress by Zabbix agent active/smtp.egress.total,#1:now-{$SMTP.EGRESS.PERIOD})=0 and max(/Windows SMTP egress by Zabbix agent active/smtp.egress.total,{$SMTP.EGRESS.PERIOD})=0
+        name: 'SMTP egress: нет целей проверки'
+        event_name: На {HOST.NAME} нет ни одной цели проверки выхода SMTP
+        priority: WARNING
+        description: 'Правило обнаружения не создало ни одной проверки: макрос {$SMTP.EGRESS.TARGETS} пуст или содержит неверное имя. Ошибка видна у правила «SMTP egress: обнаружение целей». Пока целей нет, выход не проверяется.'
+        dependencies:
+        - name: 'Windows: Zabbix agent is not available'
+          expression: nodata(/Windows by Zabbix agent active/agent.ping,{$AGENT.NODATA_TIMEOUT})=1
+        tags:
+        - tag: scope
+          value: data-collection
+    - uuid: 19c17f6055374d3197667b68236fe2c6
+      name: 'SMTP egress: агент на связи'
+      type: CALCULATED
+      key: smtp.egress.agent
+      delay: 5m
+      history: 30d
+      params: count(//agent.ping,{$SMTP.EGRESS.PERIOD})
+      description: Сколько значений agent.ping (Windows by Zabbix agent active) пришло за {$SMTP.EGRESS.PERIOD}. Ноль — агент молчал; «проверка не собирается» ждёт, пока агент будет на связи всё окно {$SMTP.EGRESS.NODATA}.
+      tags:
+      - tag: component
+        value: smtp-egress
+    discovery_rules:
+    - uuid: 49939d7e4c1645568287e7ebd236aaa7
+      name: 'SMTP egress: обнаружение целей'
+      type: SCRIPT
+      key: smtp.egress.targets.discovery
+      delay: 1h
+      timeout: 5s
+      parameters:
+      - name: targets
+        value: '{$SMTP.EGRESS.TARGETS}'
+      params: |
+        // Splits the "targets" parameter (the target list macro) into LLD rows.
+        var targets = String(JSON.parse(value).targets || '').split(',');
+        var rows = [], seen = {};
+        for (var i = 0; i < targets.length; i++) {
+            var t = targets[i].replace(/^\s+|\s+$/g, '').toLowerCase();
+            if (t === '' || seen[t]) continue;
+            if (!/^[a-z0-9._:-]+$/.test(t)) throw 'invalid target "' + t + '": a host name or an IP address is expected';
+            seen[t] = true;
+            rows.push({ '{#TARGET}': t });
+        }
+        if (rows.length === 0) throw 'the target list is empty';
+        return JSON.stringify(rows);
+      lifetime_type: DELETE_AFTER
+      lifetime: 7d
+      enabled_lifetime_type: DISABLE_IMMEDIATELY
+      description: 'Раз в час разбирает {$SMTP.EGRESS.TARGETS} в список целей. Пустой список или неверное имя — ошибка правила: уже найденные цели продолжают проверяться. Цель, убранная из списка, выключается сразу и удаляется через 7 дней.'
+      item_prototypes:
+      - uuid: e67a4d5867c64afaac01ef315a26ce90
+        name: 'SMTP egress: ответ {#TARGET} на :25'
+        type: ZABBIX_ACTIVE
+        key: net.tcp.service[smtp,{#TARGET},25]
+        delay: 5m
+        history: 30d
+        timeout: '{$SMTP.EGRESS.TIMEOUT}'
+        description: 1 — {#TARGET} принял соединение на порт 25 и ответил приветствием 220 за {$SMTP.EGRESS.TIMEOUT}; 0 — нет соединения, нет приветствия или имя не разрешилось.
+        valuemap:
+          name: 'SMTP egress: ответ цели'
+        tags:
+        - tag: component
+          value: smtp-egress
+        - tag: target
+          value: '{#TARGET}'
+    macros:
+    - macro: '{$SMTP.EGRESS.NODATA}'
+      value: 40m
+      description: Сколько проверки могут молчать при живом агенте до тревоги «проверка не собирается». Больше {$AGENT.NODATA_TIMEOUT} + 5 минут, чтобы при упавшем агенте сработал только его триггер.
+    - macro: '{$SMTP.EGRESS.PERIOD}'
+      value: 15m
+      description: 'Окно: сколько последних минут учитывается ответ цели и сколько минут подряд не должно быть ответов, чтобы открылась тревога.'
+    - macro: '{$SMTP.EGRESS.TARGETS}'
+      value: gmail-smtp-in.l.google.com,mx.yandex.ru,mxs.mail.ru
+      description: 'Цели проверки через запятую: имена MX или IP-адреса. Не меньше трёх, у разных провайдеров.'
+    - macro: '{$SMTP.EGRESS.TIMEOUT}'
+      value: 10s
+      description: Сколько ждать приветствие 220 от цели. Приветствие, которое пришло медленно, но в этот срок, — не отказ.
+    valuemaps:
+    - uuid: 563c764b3b204b47bff93a3af9315382
+      name: 'SMTP egress: ответ цели'
+      mappings:
+      - value: '0'
+        newvalue: нет ответа
+      - value: '1'
+        newvalue: ответила
+  triggers:
+  - uuid: 12e7c2192c39405f95d4ea6d2783c4c3
+    expression: max(/Windows SMTP egress by Zabbix agent active/smtp.egress.answered,{$SMTP.EGRESS.PERIOD})=0 and min(/Windows SMTP egress by Zabbix agent active/smtp.egress.reporting,{$SMTP.EGRESS.PERIOD})>0
+    recovery_mode: RECOVERY_EXPRESSION
+    recovery_expression: last(/Windows SMTP egress by Zabbix agent active/smtp.egress.answered)>0
+    name: 'SMTP egress: нет выхода на :25'
+    event_name: 'С {HOST.NAME} нет выхода на порт 25: ни одна цель не ответила за {$SMTP.EGRESS.PERIOD}'
+    opdata: Ответили {ITEM.LASTVALUE1} из {ITEM.LASTVALUE2}
+    priority: AVERAGE
+    description: |
+      Машина не может открыть соединение на порт 25 ни с одной целью. Почта наружу, скорее всего, не уходит и копится в очереди почтового сервера.
+      Что проверить по порядку:
+      1. Порт 25 наружу у провайдера и на шлюзе: правило фильтра, NAT, смена внешнего адреса.
+      2. DNS машины: разрешаются ли имена из {$SMTP.EGRESS.TARGETS}.
+      3. Фаервол и антивирус на машине: если почтовый сервер при этом отправляет письма, блокировка стоит только для других программ, и агенту нужно исключение.
+      Тревога закрывается сама, когда ответит хотя бы одна цель.
+    dependencies:
+    - name: 'Windows: Zabbix agent is not available'
+      expression: nodata(/Windows by Zabbix agent active/agent.ping,{$AGENT.NODATA_TIMEOUT})=1
+    tags:
+    - tag: scope
+      value: availability
+  - uuid: 69e77e59e3fe4dcd894081fea6c79452
+    expression: last(/Windows SMTP egress by Zabbix agent active/smtp.egress.total,#1:now-{$SMTP.EGRESS.NODATA})>0 and max(/Windows SMTP egress by Zabbix agent active/smtp.egress.reporting,{$SMTP.EGRESS.NODATA})=0 and min(/Windows SMTP egress by Zabbix agent active/smtp.egress.agent,{$SMTP.EGRESS.NODATA})>0
+    name: 'SMTP egress: проверка не собирается'
+    event_name: На {HOST.NAME} проверки выхода SMTP не присылают данных дольше {$SMTP.EGRESS.NODATA}
+    opdata: 'Целей: {ITEM.LASTVALUE1}'
+    priority: WARNING
+    description: 'Агент жив, а проверки net.tcp.service не присылают результат: ключ запрещён DenyKey в конфиге агента, проверка стала неподдерживаемой или агент слишком старый. Пока это так, тревога «нет выхода» не сработает. Ошибка видна у элементов обнаруженных целей.'
+    dependencies:
+    - name: 'Windows: Zabbix agent is not available'
+      expression: nodata(/Windows by Zabbix agent active/agent.ping,{$AGENT.NODATA_TIMEOUT})=1
+    tags:
+    - tag: scope
+      value: data-collection
